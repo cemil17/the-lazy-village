@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>TheLazyVillage</title>
+<meta name="claude:search" content="A low-poly 3D Christmas village to idle in. Toss ice skaters, ride along with Santa's sleigh, walk the snowy streets and switch between day and night. A cozy winter diorama toy.">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600&family=Nunito:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--glass:rgba(16,28,52,.5);--line:rgba(255,255,255,.18);--ink:#f5f8ff;--gold:#ffd27a}
+html,body{margin:0;height:100%;overflow:hidden;background:#0d1730;color:var(--ink);font:500 13px Nunito,system-ui,sans-serif}
+canvas{display:block;touch-action:none}
+.g{background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-radius:16px}
+button{font:700 12px Nunito,system-ui,sans-serif;color:var(--ink);background:none;border:0;border-radius:11px;padding:7px 10px;cursor:pointer;white-space:nowrap}
+button:hover{background:#fff2}button:focus-visible{outline:2px solid var(--gold)}
+button.on{background:var(--gold);color:#27190a}
+#brand{position:fixed;left:14px;top:calc(12px + env(safe-area-inset-top,0px));padding:10px 16px}
+#brand b{font:600 22px Fraunces,Georgia,serif;display:block}
+#dock{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom,0px));display:flex;gap:2px;padding:6px;max-width:calc(100% - 30px);overflow-x:auto}
+#dock span{display:block;font-size:19px}
+#walkbar,#pad{position:fixed;display:none;gap:4px;padding:5px}
+#walkbar{left:12px;top:calc(12px + env(safe-area-inset-top,0px))}
+#pad{left:12px;bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+#hint{position:fixed;right:14px;top:calc(14px + env(safe-area-inset-top,0px));padding:8px 12px;max-width:220px}
+body.walk #dock,body.walk #brand{display:none}body.walk #walkbar{display:flex}
+@media(pointer:coarse){body.walk #pad{display:flex}}
+@media(max-width:600px){#hint{top:auto;bottom:100px}body.walk #hint{display:none}}
+</style></head><body>
+<div id="brand" class="g"><b>TheLazyVillage</b><i>doing nothing is doing enough</i></div>
+<div id="hint" class="g"></div>
+<nav id="dock" class="g"></nav>
+<div id="walkbar" class="g"><button id="back">← Back to the village</button><button id="dn">Day / Night</button><button id="fs">Fullscreen</button></div>
+<div id="pad" class="g"><button data-k="a">◀</button><button data-k="w">▲</button><button data-k="s">▼</button><button data-k="d">▶</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const T=THREE,V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),rnd=(a,b)=>a+Math.random()*(b-a),TAU=Math.PI*2;
+const $=s=>document.querySelector(s);
+/* ---------- renderer, camera, lights ---------- */
+const R=new T.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,1.75));R.setSize(innerWidth,innerHeight);
+R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;document.body.prepend(R.domElement);
+const S=new T.Scene();S.fog=new T.Fog(0,70,200);
+const cam=new T.PerspectiveCamera(48,innerWidth/innerHeight,.1,600);cam.position.set(60,48,70);
+const hemi=new T.HemisphereLight(0xffffff,0x667799,.6),sun=new T.DirectionalLight(0xffffff,.9);
+sun.position.set(30,50,20);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.0006;
+Object.assign(sun.shadow.camera,{left:-55,right:55,top:55,bottom:-55,far:150});S.add(hemi,sun);
+const skyU={top:{value:new T.Color()},bot:{value:new T.Color()}};
+S.add(new T.Mesh(new T.SphereGeometry(400,24,12),new T.ShaderMaterial({side:T.BackSide,uniforms:skyU,depthWrite:false,
+ vertexShader:'varying float h;void main(){h=normalize(position).y;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+ fragmentShader:'uniform vec3 top,bot;varying float h;void main(){gl_FragColor=vec4(mix(bot,top,clamp(h*2.,0.,1.)),1.);}'})));
+/* ---------- helpers ---------- */
+const mats={},M=(c,o)=>o?new T.MeshStandardMaterial({color:c,flatShading:true,roughness:.8,...o}):mats[c]||(mats[c]=M(c,{}));
+const glow=[],G=(c,day,night)=>{const m=M(c,{emissive:c});glow.push([m,day,night]);return m};
+const winM=G(0xffc366,.15,1.3),bulbs=[G(0xffdd88,.4,1.6),G(0xff5555,.4,1.4),G(0x66ccff,.4,1.4)];
+function mesh(g,m,x=0,y=0,z=0,p=S){const o=new T.Mesh(g,typeof m=='number'?M(m):m);o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;p.add(o);return o}
+const box=(w,h,d,m,x,y,z,p)=>mesh(new T.BoxGeometry(w,h,d),m,x,y,z,p);
+const cyl=(a,b,h,n,m,x,y,z,p)=>mesh(new T.CylinderGeometry(a,b,h,n),m,x,y,z,p);
+const ball=(r,m,x,y,z,p)=>mesh(new T.IcosahedronGeometry(r,0),m,x,y,z,p);
+const lamps=[];function light(x,y,z,n,d=16){const l=new T.PointLight(0xffb45a,0,d,2);l.position.set(x,y,z);S.add(l);lamps.push([l,n])}
+/* drop-in: every group made with prop() falls into place in creation order */
+const drops=[],solids=[];let clock=0;
+function prop(x,z,y=0,solid=0){const g=new T.Group();g.position.set(x,y,z);S.add(g);drops.push({g,y,d:drops.length*.035});if(solid)solids.push([x,z,solid]);return g}
+const bounce=p=>{const n=7.5625,d=2.75;return p<1/d?n*p*p:p<2/d?n*(p-=1.5/d)*p+.75:p<2.5/d?n*(p-=2.25/d)*p+.9375:n*(p-=2.625/d)*p+.984375};
+/* ---------- terrain: flat valley ringed by mountains ---------- */
+function H(x,z){const r=Math.hypot(x,z),t=T.MathUtils.smoothstep(r,44,95);return t*(14+9*Math.sin(x*.09)*Math.cos(z*.07)+5*Math.sin((x+z)*.17))}
+const tg=new T.PlaneGeometry(260,260,90,90);tg.rotateX(-Math.PI/2);
+for(let i=0,p=tg.attributes.position;i<p.count;i++)p.setY(i,H(p.getX(i),p.getZ(i)));
+tg.computeVertexNormals();mesh(tg,0xe8f0fa).castShadow=false;
+/* ---------- props ---------- */
+function pine(x,z,s){const g=prop(x,z,H(x,z),Math.hypot(x,z)<45?s*.8:0);g.scale.setScalar(s);cyl(.2,.3,1,5,0x6b4a35,0,.5,0,g);
+ [[1.5,1.6],[1.2,2.6],[.85,3.5]].forEach(([r,y])=>{mesh(new T.ConeGeometry(r,1.7,7),0x2f6b52,0,y,0,g);mesh(new T.ConeGeometry(r*.55,.6,7),0xf4f8ff,0,y+.6,0,g)})}
+function house(x,z,c){const g=prop(x,z,0,2.8);g.rotation.y=Math.atan2(-x,-z);
+ box(4,2.8,3.4,c,0,1.4,0,g);const roof=(k,m,y)=>{const r=mesh(new T.CylinderGeometry(k,k,4.5,3),m,0,y,0,g);r.rotation.z=Math.PI/2;r.rotation.y=0;r.geometry.rotateY(Math.PI/2);r.scale.z=1.05};
+ roof(2.25,0x8c3f45,3.9);roof(1.5,0xf4f8ff,4.75);
+ box(.5,1.5,.5,0x7a5a50,1.2,4.6,-.6,g);box(.8,1.5,.1,0x50321f,0,.75,1.72,g);
+ [-1.25,1.25].forEach(a=>box(.8,.8,.1,winM,a,1.6,1.72,g));[-2.02,2.02].forEach(a=>box(.1,.8,.9,winM,a,1.6,0,g))}
+const HC=[0xd9a066,0x7f9fbf,0xc96f5e,0x8fae8a,0xe3c48f,0x9d86b0];
+[[-33,-8],[-31,22],[-18,30],[-4,33],[11,31],[27,24],[34,9],[33,-7],[31,-23],[5,-25],[-19,-22],[-31,-22],[-10,19],[10,-20]].forEach((p,i)=>house(...p,HC[i%6]));
+for(let i=0;i<130;i++){const a=rnd(0,TAU),r=rnd(39,85),x=Math.cos(a)*r,z=Math.sin(a)*r;if(!(z<-25&&x<5&&x>-35))pine(x,z,rnd(.9,1.9))}
+[[-7,8],[7,8],[-7,-8],[7,-8],[-24,-8],[25,1],[0,22],[0,-19]].forEach(([x,z],i)=>{const g=prop(x,z,0,.4);cyl(.1,.15,3.4,6,0x27324a,0,1.7,0,g);box(.5,.55,.5,winM,0,3.6,0,g);mesh(new T.ConeGeometry(.5,.4,4),0x27324a,0,4.1,0,g);if(i<4)light(x,3.5,z,1.1,12)});
+/* central tree, garlands, gifts */
+const xt=prop(0,0,0,3.8);cyl(.6,.7,1.4,8,0x6b4a35,0,.7,0,xt);
+for(let i=0;i<4;i++)mesh(new T.ConeGeometry(3.6-i*.7,3,10),0x1f6145,0,2.4+i*1.7,0,xt);
+const rad=y=>Math.max(.15,3.6*(1-(y-.9)/9.2));
+for(let i=0;i<110;i++){const t=i/110,y=1.3+t*7.6,a=t*TAU*6;ball(.11,bulbs[i%3],Math.cos(a)*rad(y),y,Math.sin(a)*rad(y),xt);
+ if(i%4==0)ball(.24,[0xd93a45,0xf2c14e,0x4a8fe0][i%3],Math.cos(a+2)*rad(y+.3),y+.3,Math.sin(a+2)*rad(y+.3),xt)}
+const star=mesh(new T.OctahedronGeometry(.75),G(0xffd94a,.6,1.8),0,10,0,xt);light(0,5,4,1.6,20);
+for(let i=0;i<10;i++){const a=i/10*TAU,g=prop(Math.cos(a)*4.4,Math.sin(a)*4.4),s=rnd(.6,1.1),c=[0xd93a45,0x2e8b68,0x4a6fd0,0xf2c14e][i%4];box(s,s,s,c,0,s/2,0,g);box(s*1.04,s*1.04,s*.18,0xfff3d0,0,s/2,0,g);g.rotation.y=a*3}
+/* ---------- rink and skaters ---------- */
+const RC=V(-20,0,7),RR=9.5,rink=prop(RC.x,RC.z);
+cyl(RR,RR,.1,48,M(0x9fd4ee,{roughness:.08,metalness:.45}),0,.06,0,rink).castShadow=false;
+const rim=mesh(new T.TorusGeometry(RR,.25,6,48),0xa8433f,0,.25,0,rink);rim.rotation.x=Math.PI/2;
+const skaters=[0xe4475a,0x3f7fd6,0xf2b13c,0x7b55b5,0x2fa57c,0xef7f45].map((c,i)=>{const g=prop(RC.x,RC.z);
+ cyl(.28,.42,.95,7,c,0,.95,0,g);ball(.3,0xf1c7a5,0,1.7,0,g);mesh(new T.ConeGeometry(.3,.45,7),c,0,2.07,0,g);
+ [-.18,.18].forEach(x=>{box(.16,.45,.16,0x222a40,x,.33,0,g);box(.1,.08,.55,0xdde6ee,x,.1,0,g)});
+ const s={g,d:drops[drops.length-1],mode:'skate',a:i,r:3+i%3*2.2,sp:rnd(.5,.9),v:V()};g.userData.s=s;return s});
+/* ---------- carousel ---------- */
+const car=prop(18,-12,0,5),spin=new T.Group(),horses=[];car.add(spin);cyl(4.6,4.8,.6,24,0xc33b45,0,.3,0,car);cyl(.4,.4,4,8,0xf2c14e,0,2.5,0,car);
+for(let i=0;i<12;i++){mesh(new T.ConeGeometry(5,2.2,2,1,false,i*TAU/12,TAU/12),i%2?0xffffff:0xd12f3c,0,5.4,0,spin);ball(.13,bulbs[i%3],Math.sin(i*TAU/12)*4.9,4.25,Math.cos(i*TAU/12)*4.9,spin)}
+for(let i=0;i<6;i++){const a=i*TAU/6,g=new T.Group();g.position.set(Math.sin(a)*3.4,1.7,Math.cos(a)*3.4);g.rotation.y=a+Math.PI/2;spin.add(g);
+ cyl(.06,.06,3.4,5,0xf2c14e,0,.7,0,g);const c=[0xffffff,0x8d5a3b,0x5b86c9][i%3];box(.45,.55,1.3,c,0,0,0,g);box(.3,.8,.35,c,0,.5,.6,g);horses.push(g)}
+ball(.45,0xf2c14e,0,6.7,0,spin);light(18,3,-12,1.2);
+/* ---------- market stalls ---------- */
+[[15,6],[21,9],[16,15],[24,16],[24,2]].forEach(([x,z],i)=>{const g=prop(x,z,0,1.9);g.rotation.y=Math.atan2(19-x,9-z);
+ box(3,1,1.4,0x9a6a44,0,.5,0,g);[-1.4,1.4].forEach(a=>[-.6,.6].forEach(b=>box(.12,2.8,.12,0x6b4a35,a,1.4,b,g)));
+ for(let k=0;k<6;k++)box(.55,.15,2.1,k%2?0xffffff:[0xd12f3c,0x2e8b68][i%2],-1.38+k*.55,2.85,.15,g).rotation.x=.25;
+ for(let k=0;k<5;k++){ball(.2,[0xd93a45,0xf2c14e,0xc98a4b][k%3],-1+k*.5,1.15,.2,g);ball(.09,bulbs[0],-1.2+k*.6,2.45,1.15,g)}});
+light(19,3,9,1.5,18);
+/* ---------- cable car ---------- */
+const A=V(-8,7,-30),B=V(-27,H(-27,-78)+6,-78),dir=B.clone().sub(A).normalize(),side=V(-dir.z,0,dir.x).normalize().multiplyScalar(1.6);
+[A,B].forEach(p=>{const y=H(p.x,p.z),g=prop(p.x,p.z,y,2);box(.6,p.y-y+.5,.6,0x5a6478,0,(p.y-y)/2,0,g);box(5,.4,.6,0x5a6478,0,p.y-y,0,g)});
+const gondolas=[-1,1].map((k,i)=>{const o=side.clone().multiplyScalar(k);S.add(new T.Line(new T.BufferGeometry().setFromPoints([A.clone().add(o),B.clone().add(o)]),new T.LineBasicMaterial({color:0x222222})));
+ const g=new T.Group();S.add(g);box(.12,1.4,.12,0x333333,0,-.7,0,g);box(2,1.7,2,i?0x2e8b68:0xd12f3c,0,-2.2,0,g);box(2.05,.7,1.5,winM,0,-2,0,g);box(2.3,.25,2.3,0xf4f8ff,0,-1.25,0,g);return{g,o,i}});
+/* ---------- Santa's sleigh ---------- */
+const path=new T.CatmullRomCurve3([V(38,20,0),V(20,25,30),V(-22,18,27),V(-38,22,-4),V(-15,28,-30),V(25,23,-27)],true);
+const sleigh=new T.Group();S.add(sleigh);
+box(1.8,.7,2.8,0xc62a35,0,0,-1,sleigh);box(1.8,1.2,.4,0xc62a35,0,.6,-2.4,sleigh);[-.8,.8].forEach(x=>box(.12,.12,3.6,0xf2c14e,x,-.7,-.8,sleigh));
+ball(.6,0xd12f3c,0,.9,-1.2,sleigh);ball(.35,0xf1c7a5,0,1.6,-1.2,sleigh);mesh(new T.ConeGeometry(.35,.7,6),0xd12f3c,0,2.1,-1.2,sleigh);ball(.7,0x8d5a3b,0,.8,-2.1,sleigh);
+for(let i=0;i<6;i++){const g=new T.Group();g.position.set(i%2?.8:-.8,0,2.2+(i>>1)*2.2);sleigh.add(g);box(.55,.6,1.2,0x9a6a44,0,0,0,g);box(.35,.45,.5,0x9a6a44,0,.55,.7,g);
+ [-.18,.18].forEach(x=>{box(.08,.6,.08,0xf4e3c0,x,1,.65,g);box(.12,.7,.12,0x5d3d28,x,-.55,.35,g).rotation.x=-.5;box(.12,.7,.12,0x5d3d28,x,-.55,-.4,g).rotation.x=.5});if(i>3&&i%2==0)ball(.14,bulbs[1],0,.5,1,g)}
+/* ---------- snow ---------- */
+const N=2200,sp=new Float32Array(N*3).map((_,i)=>i%3==1?rnd(0,45):rnd(-65,65)),sg=new T.BufferGeometry();sg.setAttribute('position',new T.BufferAttribute(sp,3));
+const snow=new T.Points(sg,new T.PointsMaterial({color:0xffffff,size:.22,transparent:true,opacity:.85}));snow.frustumCulled=false;S.add(snow);
+/* ---------- camera presets and modes ---------- */
+const P={ // [icon, label, camera position, target]
+ zen:['😌','Do nothing',[46,26,48],[0,3,0]],village:['🏘️','Village',[48,40,56],[0,0,0]],
+ rink:['⛸️','Rink',[-20,17,28],[-20,0,7]],tree:['🎄','Tree Square',[12,9,17],[0,4.5,0]],
+ market:['🛍️','Market',[6,11,27],[19,1,6]],cable:['🚠','Cable Car'],sleigh:['🛷','Sleigh'],walk:['🚶','Walk'],
+ night:['🌙','Night'],replay:['🔁','Replay'],full:['⛶','Full screen']};
+const ctl=(R.domElement.addEventListener('pointerdown',e=>down(e)),new T.OrbitControls(cam,R.domElement)); // our grab listener must register first
+ctl.enableDamping=true;ctl.maxPolarAngle=1.45;ctl.minDistance=6;ctl.maxDistance=120;
+let mode='village',night=1,nt=1,tween=null,yaw=0,pitch=0,held=null,look=null;const keys={};
+const hints={rink:'Grab a skater, drag, and let go to fling them.',walk:'Move with WASD or arrows. Drag to look around.',zen:'Nothing to do here. Good.'};
+function setMode(m){mode=m;release();look=null;tween=null;for(const k in keys)delete keys[k];
+ document.body.classList.toggle('walk',m=='walk');ctl.enabled=!['walk','sleigh','cable'].includes(m);ctl.autoRotate=m=='zen';ctl.autoRotateSpeed=.35;
+ $('#hint').textContent=hints[m]||'Drag to orbit, scroll to zoom. Skaters can be tossed.';
+ document.querySelectorAll('#dock button').forEach(b=>b.classList.toggle('on',b.dataset.m==m));
+ if(P[m][2])tween={t:0,p:cam.position.clone(),q:ctl.target.clone(),p2:V(...P[m][2]),q2:V(...P[m][3])};
+ if(tween&&cam.aspect<1)tween.p2.sub(tween.q2).multiplyScalar(1.5).add(tween.q2);
+ if(m=='walk'){cam.position.set(0,1.8,14);yaw=0;pitch=.12}}
+function toggleNight(){nt=1-nt;const b=$('[data-m=night]');b.innerHTML=`<span>${nt?'☀️':'🌙'}</span>${nt?'Day':'Night'}`}
+function full(){const d=document,e=d.documentElement;
+ if(d.fullscreenElement||d.webkitFullscreenElement)return(d.exitFullscreen||d.webkitExitFullscreen).call(d);
+ const f=e.requestFullscreen||e.webkitRequestFullscreen,no=()=>$('#hint').textContent='Fullscreen is blocked here. Open the page in its own tab.';
+ if(!f)return no();const r=f.call(e);r&&r.catch(no)}
+for(const [k,v] of Object.entries(P)){const b=document.createElement('button');b.dataset.m=k;b.innerHTML=`<span>${v[0]}</span>${v[1]}`;
+ b.onclick=()=>k=='night'?toggleNight():k=='full'?full():k=='replay'?(clock=0,setMode('village')):setMode(k);$('#dock').append(b)}
+toggleNight();toggleNight();
+$('#back').onclick=()=>setMode('village');$('#dn').onclick=toggleNight;$('#fs').onclick=full;
+/* ---------- input: skater grab/throw and walk look ---------- */
+const ray=new T.Raycaster(),mouse=new T.Vector2(),plane=new T.Plane(V(0,1,0),-4),hit=V();let trail=[];
+function aim(e){mouse.set(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2);ray.setFromCamera(mouse,cam)}
+function down(e){if(mode=='walk'){look=[e.clientX,e.clientY];return}aim(e);
+ const h=ray.intersectObjects(skaters.map(s=>s.g),true)[0];if(!h||clock<8&&!skaters[0].g.visible)return;
+ let o=h.object;while(!o.userData.s)o=o.parent;held=o.userData.s;held.mode='held';trail=[];ctl.enabled=false;tween=null}
+addEventListener('pointermove',e=>{if(look){yaw+=(e.clientX-look[0])*.005;pitch=T.MathUtils.clamp(pitch+(e.clientY-look[1])*.004,-1,1);look=[e.clientX,e.clientY]}
+ if(!held)return;aim(e);if(!ray.ray.intersectPlane(plane,hit)||hit.length()>42)return;
+ held.g.position.set(hit.x,3,hit.z);trail.push([hit.clone(),performance.now()]);if(trail.length>6)trail.shift()});
+function release(){if(!held)return;const a=trail[0],b=trail[trail.length-1];held.v.set(0,5,0);
+ if(a&&b!==a&&performance.now()-b[1]<120){held.v.copy(b[0]).sub(a[0]).divideScalar(Math.max((b[1]-a[1])/1000,.03)).clampLength(0,32);held.v.y=4+held.v.length()*.25}
+ held.mode='fly';held=null;ctl.enabled=!['walk','sleigh','cable'].includes(mode)}
+['pointerup','pointercancel'].forEach(n=>addEventListener(n,()=>{release();look=null}));
+const KM={arrowup:'w',arrowdown:'s',arrowleft:'a',arrowright:'d'};
+['keydown','keyup'].forEach(n=>addEventListener(n,e=>{const k=e.key.toLowerCase();keys[KM[k]||k]=n=='keydown';if(mode=='walk'&&KM[k])e.preventDefault();if(k=='escape')setMode('village')}));
+document.querySelectorAll('#pad button').forEach(b=>{b.onpointerdown=()=>keys[b.dataset.k]=true;b.onpointerup=b.onpointerleave=b.onpointercancel=()=>keys[b.dataset.k]=false});
+addEventListener('blur',()=>{for(const k in keys)delete keys[k]});
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)});
+/* ---------- skater physics ---------- */
+function skate(s,dt,t){const p=s.g.position;if(!s.g.visible)return;
+ if(s.mode=='held'){s.g.rotation.z=Math.sin(t*12)*.3;return}
+ if(s.mode=='fly'){s.v.y-=22*dt;p.addScaledVector(s.v,dt);s.g.rotation.x+=dt*s.v.length()*.3;
+  const d=Math.hypot(p.x,p.z);if(d>42){p.x*=42/d;p.z*=42/d;s.v.x*=-.5;s.v.z*=-.5}
+  solids.forEach(([x,z,r])=>{const dx=p.x-x,dz=p.z-z,l=Math.hypot(dx,dz);if(l<r&&p.y<4&&l>0){const n=V(dx/l,0,dz/l);if(s.v.dot(n)<0)s.v.reflect(n).multiplyScalar(.6);p.x=x+n.x*r;p.z=z+n.z*r}});
+  if(p.y<=0){p.y=0;s.v.y=s.v.y<-4?-s.v.y*.4:0;const ice=Math.hypot(p.x-RC.x,p.z-RC.z)<RR,f=Math.exp(-(ice?.7:3.5)*dt);s.v.x*=f;s.v.z*=f;
+   if(!s.v.y&&Math.hypot(s.v.x,s.v.z)<.6){s.mode='return';s.g.rotation.set(0,0,0)}}return}
+ s.a+=(s.mode=='skate'?s.sp*3/s.r*dt:0);const gx=RC.x+Math.cos(s.a)*s.r,gz=RC.z+Math.sin(s.a)*s.r;
+ if(s.mode=='return'){const dx=gx-p.x,dz=gz-p.z,l=Math.hypot(dx,dz),k=Math.min(l,5*dt)/(l||1);p.x+=dx*k;p.z+=dz*k;s.g.rotation.y=Math.atan2(dx,dz);if(l<.3)s.mode='skate';return}
+ p.x=gx;p.z=gz;if(clock>s.d.d+1.3){p.y=0;s.g.rotation.set(0,-s.a,Math.sin(t*4+s.r)*.12)}}
+/* ---------- main loop ---------- */
+const C=(a,b)=>new T.Color(a).lerp(new T.Color(b),night),last=new T.Clock();
+setMode('village');
+R.setAnimationLoop(()=>{const dt=Math.min(last.getDelta(),.05),t=last.elapsedTime;clock+=dt;
+ drops.forEach(o=>{const p=(clock-o.d)/1.1;o.g.visible=p>0;if(p<1.2&&!(o.g.userData.s&&['held','fly','return'].includes(o.g.userData.s.mode)))o.g.position.y=o.y+(1-bounce(T.MathUtils.clamp(p,0,1)))*25});
+ night+=(nt-night)*Math.min(1,dt*2);
+ skyU.top.value.copy(C(0x5fa8e8,0x060c24));skyU.bot.value.copy(C(0xd8ecfa,0x25365f));S.fog.color.copy(skyU.bot.value);
+ sun.color.copy(C(0xfff0d8,0x8fa8ff));sun.intensity=.85-night*.5;hemi.intensity=.65-night*.27;
+ glow.forEach(([m,d,n])=>m.emissiveIntensity=d+(n-d)*night);lamps.forEach(([l,n])=>l.intensity=n*(.15+night*.85));
+ star.rotation.y=t;spin.rotation.y+=dt*.5;horses.forEach((h,i)=>h.position.y=1.7+Math.sin(t*2+i*2)*.35);
+ gondolas.forEach(c=>{const u=.5-.5*Math.cos(t*.16+c.i*Math.PI);c.g.position.lerpVectors(A,B,u).add(c.o)});
+ const u=(t*.028)%1;sleigh.position.copy(path.getPointAt(u));sleigh.lookAt(path.getPointAt((u+.01)%1));
+ skaters.forEach(s=>skate(s,dt,t));
+ for(let i=0;i<N*3;i+=3){sp[i+1]-=dt*(1.5+i%7*.15);sp[i]+=Math.sin(t+i)*dt*.3;if(sp[i+1]<0)sp[i+1]=45}sg.attributes.position.needsUpdate=true;
+ if(tween){tween.t=Math.min(1,tween.t+dt/1.6);const k=tween.t*tween.t*(3-2*tween.t);cam.position.lerpVectors(tween.p,tween.p2,k);ctl.target.lerpVectors(tween.q,tween.q2,k);if(k==1)tween=null}
+ if(mode=='walk'){const f=(keys.w?1:0)-(keys.s?1:0),r=(keys.d?1:0)-(keys.a?1:0),v=6*dt/(Math.hypot(f,r)||1),p=cam.position;
+  p.x+=(-Math.sin(yaw)*f+Math.cos(yaw)*r)*v;p.z+=(-Math.cos(yaw)*f-Math.sin(yaw)*r)*v;
+  solids.concat([[RC.x,RC.z,RR]]).forEach(([x,z,q])=>{const dx=p.x-x,dz=p.z-z,l=Math.hypot(dx,dz);if(l<q&&l>0){p.x=x+dx/l*q;p.z=z+dz/l*q}});
+  const d=Math.hypot(p.x,p.z);if(d>40){p.x*=40/d;p.z*=40/d}p.y=1.8;cam.rotation.set(pitch,yaw,0,'YXZ')}
+ else if(mode=='sleigh'||mode=='cable'){const o=mode=='sleigh'?sleigh:gondolas[0].g,
+   want=mode=='sleigh'?o.localToWorld(V(5,5,-11)):o.position.clone().add(V(12,3,12));
+  cam.position.lerp(want,1-Math.exp(-3*dt));ctl.target.copy(o.position);if(mode=='sleigh')ctl.target.y+=.5;else ctl.target.y-=2;cam.lookAt(ctl.target)}
+ else ctl.update();
+ R.render(S,cam)});
+</script></body></html>
